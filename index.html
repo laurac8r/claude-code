@@ -1,0 +1,432 @@
+<!doctype html>
+<!-- Generated from: "Claude Code, under the hood -> publicly available info (teaching explainer, lifecycle-of-one-message)" -->
+<!-- Input: text/concept; layout: numbered lifecycle steps + agent-loop SVG -->
+<!-- Anchors: (1) transcript+skills+CLAUDE.md load, (2) context assembly is plain text in a fixed order, (3) model acts only through tool calls, (4) the permission/hook/sandbox gate, (5) the single plain loop, (6) the finite window + memory files; plus the "do the simplest thing" throughline. Curated OUT: system-prompt token counts, decompiled internals, MCP config detail, subagent fan-out patterns. -->
+<html lang="en" dir="auto">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Claude Code, under the hood</title>
+  <style>
+
+      :root {
+          --bg: #0f1115;
+          --fg: #e8ecf1;
+          --muted: #9aa3af;
+          --accent: #7cc4ff;
+          --card: #1e2330;
+          --quote: #232a3d;
+          --ring: #ffd866;
+          --border: #2a3040;
+          --radius: 14px;
+          --pad: clamp(16px, 3vw, 28px);
+      }
+
+      @media (prefers-color-scheme: light) {
+          /* Dark-mode --accent/--ring fail 4.5:1 / 3:1 on white — re-picked per scheme. */
+          :root {
+              --bg: #fafaf7;
+              --fg: #141821;
+              --muted: #525863;
+              --card: #ffffff;
+              --quote: #eef4fb;
+              --accent: #0057b3;
+              --ring: #b45309;
+              --border: #e2e5ec;
+          }
+      }
+
+      * { box-sizing: border-box; }
+
+      html, body {
+          margin: 0;
+          background: var(--bg);
+          color: var(--fg);
+          font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+
+      header.site, footer.site, main {
+          max-width: 76ch;
+          margin: 0 auto;
+          padding: var(--pad);
+      }
+
+      h1 {
+          font-size: clamp(1.9rem, 4.5vw, 2.8rem);
+          line-height: 1.12;
+          margin: 0 0 0.3em;
+          letter-spacing: -0.01em;
+      }
+
+      h2 {
+          font-size: clamp(1.2rem, 2.4vw, 1.55rem);
+          margin: 2em 0 0.5em;
+          letter-spacing: -0.01em;
+      }
+
+      h3 {
+          font-size: 1.08rem;
+          margin: 0 0 0.35em;
+      }
+
+      p { margin: 0.55em 0; }
+
+      .lede {
+          font-size: clamp(1.02rem, 1.6vw, 1.18rem);
+          color: var(--fg);
+      }
+
+      .muted { color: var(--muted); }
+
+      a { color: var(--accent); }
+
+      code, kbd, samp {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+          font-size: 0.92em;
+          overflow-wrap: anywhere;
+          word-break: break-word;
+      }
+
+      kbd {
+          border: 1px solid var(--border);
+          border-radius: 5px;
+          padding: 0.05em 0.4em;
+          background: var(--card);
+      }
+
+      /* ---- agent-loop figure ---- */
+      figure { margin: 1.4rem 0 0.4rem; }
+      .loop-svg { width: 100%; height: auto; }
+      figcaption {
+          color: var(--muted);
+          font-size: 0.92rem;
+          margin-top: 0.5rem;
+      }
+
+      /* ---- lifecycle steps ---- */
+      ol.steps {
+          list-style: none;
+          counter-reset: step;
+          margin: 1rem 0 0;
+          padding: 0;
+      }
+
+      ol.steps > li {
+          counter-increment: step;
+          background: var(--card);
+          border: 1px solid var(--border);
+          border-radius: var(--radius);
+          padding: 1.05rem 1.15rem 1.1rem;
+          margin: 0 0 0.95rem;
+          display: grid;
+          grid-template-columns: auto 1fr;
+          gap: 0.5rem 0.95rem;
+          align-items: start;
+          min-width: 0;
+      }
+
+      ol.steps > li .num {
+          grid-row: 1 / span 3;
+          width: 2.2rem;
+          height: 2.2rem;
+          border-radius: 50%;
+          background: var(--accent);
+          color: var(--bg);
+          font-weight: 700;
+          font-size: 1.05rem;
+          display: grid;
+          place-items: center;
+          flex: none;
+      }
+
+      ol.steps > li .num::before { content: counter(step); }
+
+      ol.steps > li h3 { grid-column: 2; }
+      ol.steps > li p { grid-column: 2; }
+
+      .step-src {
+          grid-column: 2;
+          margin-top: 0.5rem;
+          font-size: 0.9rem;
+      }
+
+      .tag {
+          display: inline-block;
+          font-size: 0.74rem;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+          text-transform: uppercase;
+          border: 1px solid var(--border);
+          border-radius: 999px;
+          padding: 0.1em 0.6em;
+          color: var(--muted);
+          margin-right: 0.4rem;
+          white-space: nowrap;
+      }
+
+      /* ---- throughline callout ---- */
+      .callout {
+          background: var(--quote);
+          border: 1px solid var(--border);
+          border-left: 4px solid var(--accent);
+          border-radius: var(--radius);
+          padding: 1.1rem 1.25rem;
+          margin: 1rem 0;
+      }
+
+      .callout ul { margin: 0.6rem 0 0; padding-left: 1.15rem; }
+      .callout li { margin: 0.3rem 0; }
+
+      /* ---- provenance legend ---- */
+      .legend {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.5rem 0.9rem;
+          margin: 0.8rem 0 0;
+          padding: 0;
+          list-style: none;
+          font-size: 0.9rem;
+      }
+      .legend li { display: flex; gap: 0.45rem; align-items: baseline; }
+
+      :is(a, button, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible {
+          outline: 3px solid var(--ring);
+          outline-offset: 2px;
+          border-radius: 4px;
+      }
+
+      img, svg { max-width: 100%; height: auto; }
+
+      @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after {
+              animation-duration: 0.01ms !important;
+              animation-iteration-count: 1 !important;
+              transition-duration: 0.01ms !important;
+              scroll-behavior: auto !important;
+          }
+      }
+
+      @media print {
+          :root {
+              --bg: #fff; --fg: #000; --card: #fff; --quote: #f4f4f4;
+              --muted: #333; --border: #999; --accent: #003a80;
+          }
+          ol.steps > li { break-inside: avoid; }
+          ol.steps > li .num { border: 1px solid #000; }
+          main, header.site, footer.site { max-width: 100% !important; padding: 1em !important; }
+          a::after { content: " (" attr(href) ")"; font-size: 0.85em; color: #333; }
+      }
+  </style>
+</head>
+<body>
+<!-- header/footer are siblings of main so their banner/contentinfo landmark roles survive -->
+<header class="site">
+  <h1>Claude Code, under the hood</h1>
+  <p class="lede muted">
+    What actually happens when you press <kbd>Enter</kbd>? Less magic than you'd think.
+    Claude Code is a plain loop over a growing list of text — a model that can only act by
+    calling tools, wrapped in a harness that decides which of those calls are allowed to run.
+    Here's the life of one message through the system.
+  </p>
+</header>
+
+<main>
+  <section aria-labelledby="loop">
+    <h2 id="loop">The whole thing is one loop</h2>
+    <p>
+      Strip away the terminal UI and Claude Code is a cycle: your message and its context go to
+      the model, the model asks to use a tool, the request passes through a permission gate, the
+      tool runs, and its result feeds back in — around and around until the model has nothing left
+      to call. Everything below is just that loop, slowed down.
+    </p>
+
+    <figure>
+      <svg class="loop-svg" viewBox="0 0 760 240" role="img" aria-labelledby="loop-title loop-desc">
+        <title id="loop-title">The Claude Code agent loop</title>
+        <desc id="loop-desc">
+          Your message and context flow left to right into the model. The model's tool requests pass
+          through a permission gate to the tools, and each tool result curves back into the model,
+          repeating until no tool calls remain.
+        </desc>
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"></path>
+          </marker>
+        </defs>
+
+        <!-- nodes -->
+        <g fill="var(--card)" stroke="var(--border)" stroke-width="1.5">
+          <rect x="8"   y="40" width="120" height="54" rx="12"></rect>
+          <rect x="152" y="40" width="120" height="54" rx="12"></rect>
+          <rect x="296" y="40" width="120" height="54" rx="12" stroke="var(--accent)" stroke-width="2.5"></rect>
+          <rect x="440" y="40" width="120" height="54" rx="12"></rect>
+          <rect x="584" y="40" width="120" height="54" rx="12"></rect>
+        </g>
+        <g fill="var(--fg)" font-size="16" font-family="ui-sans-serif, system-ui, sans-serif" text-anchor="middle">
+          <text x="68"  y="72">You</text>
+          <text x="212" y="72">Context</text>
+          <text x="356" y="72" font-weight="700">Model</text>
+          <text x="500" y="72">Gate</text>
+          <text x="644" y="72">Tools</text>
+        </g>
+
+        <!-- forward arrows -->
+        <g stroke="var(--accent)" stroke-width="2" fill="none" marker-end="url(#ah)">
+          <line x1="130" y1="67" x2="150" y2="67"></line>
+          <line x1="274" y1="67" x2="294" y2="67"></line>
+          <line x1="418" y1="67" x2="438" y2="67"></line>
+          <line x1="562" y1="67" x2="582" y2="67"></line>
+        </g>
+
+        <!-- return arc: Tools -> Model -->
+        <path d="M 644 96 C 644 205, 356 205, 356 98"
+              stroke="var(--accent)" stroke-width="2" fill="none" marker-end="url(#ah)"></path>
+        <text x="500" y="188" fill="var(--muted)" font-size="14"
+              font-family="ui-sans-serif, system-ui, sans-serif" text-anchor="middle">
+          results feed back — repeat until no tool calls
+        </text>
+      </svg>
+      <figcaption>
+        The agent loop. Your message and context enter the model once; from there, each tool request
+        passes the gate, runs, and its result loops back to inform the next decision — until a turn
+        arrives with no tool calls and the final answer is delivered.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="lifecycle">
+    <h2 id="lifecycle">What happens when you press <kbd>Enter</kbd></h2>
+    <ol class="steps">
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>Your message joins the transcript</h3>
+        <p>
+          Your text is appended to a running <strong>transcript</strong> — a plain <code>JSONL</code>
+          log of every message, tool call, and result, which is what lets sessions be rewound, resumed,
+          or forked. Slash commands and skills aren't secret keywords: they expand into ordinary
+          markdown instructions. Your project's <code>CLAUDE.md</code> is pulled in too — delivered as a
+          user message right <em>after</em> the system prompt, not baked into it. Skills are different:
+          only their names load up front; the full instructions load only when a skill is actually used.
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/memory">How Claude remembers your project →</a></p>
+      </li>
+
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>Context is assembled — as plain text, in order</h3>
+        <p>
+          Everything the model will "see" lands in one shared <strong>context window</strong> in a fixed
+          order: system prompt → memory → environment info → tool and skill <em>names</em> →
+          <code>CLAUDE.md</code> as a user message → the conversation so far. It's genuinely all just text
+          — no search index or hidden business logic reshapes it, which is a deliberate design choice. But
+          it isn't all loaded up front: most tool schemas and full skill bodies load lazily, only when
+          they're needed. (Tool definitions, not prose, dominate the token budget — which is exactly why
+          they're deferred.)
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/context-window">Explore the context window →</a></p>
+      </li>
+
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>The model decides — and can only act through tools</h3>
+        <p>
+          Now the model reads that context and responds: with text, with one or more <strong>tool calls</strong>,
+          or with both in the same turn. Tools are the <em>only</em> way it can touch your machine — read
+          and edit files, run <code>bash</code>, search the codebase, dispatch a subagent. No tool call, no
+          side effect. And each result feeds back in to shape the next decision; that feedback is what turns
+          a single call into an agent rather than a one-shot answer.
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/agent-sdk/agent-loop">How the agent loop works →</a></p>
+      </li>
+
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>The gate: the model proposes, the harness disposes</h3>
+        <p>
+          A requested tool call doesn't run just because the model asked. First, any <code>PreToolUse</code>
+          hook you've configured fires and can deny it, force a confirmation, or wave it through. If the hook
+          doesn't settle it, the harness checks your permission rules in strict
+          <strong>deny → ask → allow</strong> order (first match wins). And for <code>bash</code> specifically,
+          an OS-level sandbox can further restrict filesystem and network access. Prompts and
+          <code>CLAUDE.md</code> shape what Claude <em>tries</em>; only this gate governs what actually executes.
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/permissions">Configure permissions →</a></p>
+      </li>
+
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>The loop turns</h3>
+        <p>
+          If a tool ran, its result is appended to the same flat transcript and the model reasons again —
+          read a file, decide, edit, run tests, decide again — chaining dozens of steps. It repeats until the
+          model produces a turn with <em>no</em> tool calls; then the loop ends and you get the final answer.
+          This one plain loop over one growing transcript is the whole engine. (Subagents branch off it with
+          their own fresh context and return just a summary; <code>Stop</code> hooks can keep it looping until,
+          say, tests pass — but neither replaces the base mechanism.)
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/how-claude-code-works">How Claude Code works →</a></p>
+      </li>
+
+      <li>
+        <span class="num" aria-hidden="true"></span>
+        <h3>The window is finite — so files carry the memory</h3>
+        <p>
+          The context window has a hard size, so as it fills Claude Code first drops old tool outputs, and
+          only if that isn't enough does it <strong>compact</strong> — summarizing the conversation while
+          keeping your intent, key files, and errors-and-fixes, and discarding verbatim output. Your
+          project-root <code>CLAUDE.md</code> is re-read from disk and re-injected after a compaction;
+          <code>MEMORY.md</code> is a separate file Claude can write to carry facts forward. Every session
+          starts with a fresh, empty window — durable knowledge lives in files, not in the model.
+        </p>
+        <p class="step-src"><span class="tag">Official docs</span><a href="https://code.claude.com/docs/en/how-claude-code-works">How Claude Code works →</a></p>
+      </li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="throughline">
+    <h2 id="throughline">The throughline: do the simplest thing</h2>
+    <div class="callout">
+      <p>
+        Across on-record interviews, the team describes the same rule for almost every decision —
+        <strong>pick the simplest option that works</strong>, and give the model as raw a view as possible.
+        The recurring examples:
+      </p>
+      <ul>
+        <li>One main loop, not a multi-agent swarm by default — Claude Code as a composable Unix-style utility.</li>
+        <li>Plain agentic <code>glob</code>/<code>grep</code> for code search instead of a vector index.</li>
+        <li>Auto-compaction that simply asks Claude to summarize the conversation, rather than bespoke logic.</li>
+        <li>A markdown file (<code>CLAUDE.md</code>) as "memory," instead of a memory architecture.</li>
+        <li>Scaffolding treated as a temporary crutch: shipping Claude 4 let them delete roughly half the system prompt.</li>
+      </ul>
+    </div>
+    <p class="muted">
+      Sources: on-record interviews with Boris Cherny &amp; Cat Wu — Latent Space, The Pragmatic Engineer,
+      and Every's "How to Use Claude Code Like the People Who Built It."
+    </p>
+  </section>
+
+  <section aria-labelledby="sources">
+    <h2 id="sources">How we know this — and what's left out</h2>
+    <p>
+      This page is built <strong>only from publicly available information</strong>: Anthropic's official
+      Claude Code documentation, its engineering blog, and on-record interviews with the people who built it.
+      Community write-ups are used only where they describe <em>observed behavior</em> anyone can reproduce by
+      using the tool. Nothing here relies on decompiling or reverse-engineering the CLI — a research method
+      Anthropic's terms prohibit, and one whose results are unverified and go stale. When in doubt, the claim
+      was cut rather than dressed up as fact.
+    </p>
+    <ul class="legend">
+      <li><span class="tag">Official docs</span><span class="muted">Anthropic's own documentation &amp; blog</span></li>
+      <li><span class="tag">Interviews</span><span class="muted">on-record talks with the Claude Code team</span></li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site muted">
+  <p>
+    A teaching explainer, current to mid-2025 docs. Start at the source:
+    <a href="https://code.claude.com/docs/en/how-claude-code-works">code.claude.com/docs — How Claude Code works</a>.
+  </p>
+</footer>
+</body>
+</html>
